@@ -21,10 +21,27 @@ static const int8_t encoder_table[16] = {
 };
 // clang-format on
 
+// A key event with a modifier on a consumer-control key needs four reports
+// in sequence (modifier down, key down, key up, modifier up) because the
+// Consumer Control HID report has no modifier byte of its own: the modifier
+// is sent as a separate keyboard report that brackets the consumer-control
+// one, emulating a physical keyboard's media key held with a modifier. Only
+// one USB transfer can be in flight on the endpoint at a time, so these are
+// sent one per tud_hid_report_complete_cb invocation rather than back to
+// back.
+typedef enum {
+  SEQ_NONE,
+  SEQ_SIMPLE_PRESS,     // a plain single-report press; next: its release
+  SEQ_MOD_PRESS_SENT,   // modifier-only report sent; next: the consumer key press
+  SEQ_KEY_PRESS_SENT,   // consumer key press sent; next: its release
+  SEQ_KEY_RELEASE_SENT, // consumer key release sent; next: the modifier release
+} seq_state_t;
+
 static config_t config;
 static uint8_t encoder_prev_state;
 static int32_t encoder_accum;
-static bool pending_release;
+static seq_state_t seq_state;
+static uint16_t seq_code;
 
 static uint8_t read_encoder_state(void) {
   uint8_t a = gpio_get(ENCODER_PIN_A) ? 1 : 0;
@@ -49,7 +66,7 @@ static void encoder_init(void) {
 // Send an HID key event. @type determins if we send a keyboard event
 // or a consumer control event.
 static bool send_key(uint8_t type, uint16_t code, uint8_t modifier) {
-  if (!tud_hid_ready())
+  if (!tud_hid_ready() || seq_state != SEQ_NONE)
     return false;
 
   if (type == KEY_TYPE_KEYBOARD) {
@@ -57,11 +74,24 @@ static bool send_key(uint8_t type, uint16_t code, uint8_t modifier) {
     report[0] = modifier;
     report[2] = (uint8_t)code;
     tud_hid_report(REPORT_ID_KEYBOARD, report, sizeof(report));
+    seq_state = SEQ_SIMPLE_PRESS;
+  } else if (modifier != 0) {
+    // Emulate a physical keyboard's media key: hold the modifier on the
+    // keyboard collection while the consumer control usage is active, so
+    // the host's "fine step with modifier held" behavior (e.g. GNOME's
+    // finer volume adjustment with Shift) triggers without any host-side
+    // customization. The consumer-control report itself follows once this
+    // one's completion callback fires.
+    uint8_t report[8] = {0};
+    report[0] = modifier;
+    tud_hid_report(REPORT_ID_KEYBOARD, report, sizeof(report));
+    seq_code = code;
+    seq_state = SEQ_MOD_PRESS_SENT;
   } else {
     tud_hid_report(REPORT_ID_CONSUMER_CONTROL, &code, sizeof(code));
+    seq_state = SEQ_SIMPLE_PRESS;
   }
 
-  pending_release = true;
   return true;
 }
 
@@ -104,21 +134,81 @@ int main(void) {
   }
 }
 
+// A bus reset, suspend, or disconnect can abandon an in-flight report
+// without ever calling tud_hid_report_complete_cb, which would otherwise
+// leave seq_state stuck and the knob unresponsive (and, if a modifier was
+// mid-sequence, the host believing it's still held). Reset the sequence on
+// every such transition.
+void tud_mount_cb(void) { seq_state = SEQ_NONE; }
+void tud_umount_cb(void) { seq_state = SEQ_NONE; }
+void tud_suspend_cb(bool remote_wakeup_en) {
+  (void)remote_wakeup_en;
+  seq_state = SEQ_NONE;
+}
+void tud_resume_cb(void) { seq_state = SEQ_NONE; }
+
+// Triggered when a submitted report transfer itself fails (as opposed to
+// tud_hid_report()/tud_hid_n_report() returning false because the endpoint
+// was already busy, which the call sites check directly). Recover the same
+// way: drop the sequence, and if a modifier might still be held on the
+// host, make a best-effort attempt to release it.
+void tud_hid_report_failed_cb(uint8_t instance, hid_report_type_t report_type,
+                              uint8_t const *report, uint16_t xferred_bytes) {
+  (void)report_type;
+  (void)report;
+  (void)xferred_bytes;
+
+  if (instance != HID_INSTANCE_CONSUMER)
+    return;
+
+  bool modifier_may_be_held = seq_state == SEQ_MOD_PRESS_SENT ||
+                              seq_state == SEQ_KEY_PRESS_SENT ||
+                              seq_state == SEQ_KEY_RELEASE_SENT;
+  seq_state = SEQ_NONE;
+
+  if (modifier_may_be_held) {
+    uint8_t release[8] = {0};
+    tud_hid_n_report(instance, REPORT_ID_KEYBOARD, release, sizeof(release));
+  }
+}
+
 // Triggered after an HID event has been successfully delivered to the host.
-// In other words, this is called after a key down event has been sent
-// successfully, so we generate the corresponding release event.
+// Advances the send_key() sequence by exactly one report: a plain press is
+// followed by its release; a modifier+consumer-key press is followed by the
+// consumer key press, then its release, then the modifier release.
 void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report,
                                 uint16_t len) {
 
-  // We only need a release event if the triggering report was a key event.
   // Both keyboard and consumer key events are sent through the
   // HID_INSTANCE_CONSUMER instance.
-  if (instance != HID_INSTANCE_CONSUMER || !pending_release)
+  if (instance != HID_INSTANCE_CONSUMER || seq_state == SEQ_NONE)
     return;
 
-  pending_release = false;
   uint8_t release[8] = {0};
-  tud_hid_n_report(instance, report[0], release, len - 1);
+  bool ok;
+
+  switch (seq_state) {
+  case SEQ_SIMPLE_PRESS:
+    ok = tud_hid_n_report(instance, report[0], release, len - 1);
+    seq_state = SEQ_NONE;
+    break;
+  case SEQ_MOD_PRESS_SENT:
+    ok = tud_hid_report(REPORT_ID_CONSUMER_CONTROL, &seq_code, sizeof(seq_code));
+    seq_state = ok ? SEQ_KEY_PRESS_SENT : SEQ_NONE;
+    break;
+  case SEQ_KEY_PRESS_SENT:
+    ok = tud_hid_n_report(instance, report[0], release, len - 1);
+    seq_state = ok ? SEQ_KEY_RELEASE_SENT : SEQ_NONE;
+    break;
+  case SEQ_KEY_RELEASE_SENT:
+    ok = tud_hid_n_report(instance, REPORT_ID_KEYBOARD, release, sizeof(release));
+    seq_state = SEQ_NONE;
+    break;
+  default:
+    ok = true;
+    break;
+  }
+  (void)ok;
 }
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
