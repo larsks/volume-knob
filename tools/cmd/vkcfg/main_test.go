@@ -18,6 +18,7 @@ func TestParseKeyCombo(t *testing.T) {
 		{"ctrl+shift+alt+gui+a", keyDef{keyTypeKeyboard, 0x04}, 0x0F},
 		{"rctrl+a", keyDef{keyTypeKeyboard, 0x04}, 0x10},
 		{"rshift+ralt+a", keyDef{keyTypeKeyboard, 0x04}, 0x60},
+		{"shift+volume_increment", keyDef{keyTypeConsumer, 0x00E9}, 0x02},
 		// Standalone modifier key (no +) should be treated as a regular key
 		{"shift_left", keyDef{keyTypeKeyboard, 0xE1}, 0x00},
 		{"control_left", keyDef{keyTypeKeyboard, 0xE0}, 0x00},
@@ -43,8 +44,6 @@ func TestParseKeyComboErrors(t *testing.T) {
 		input   string
 		wantMsg string
 	}{
-		{"ctrl+volume_increment", "modifiers cannot be used with consumer keys"},
-		{"shift+mute", "modifiers cannot be used with consumer keys"},
 		{"foo+a", "unknown modifier"},
 		{"ctrl+ctrl+a", "duplicate modifier"},
 		{"ctrl+", "missing key name after modifier"},

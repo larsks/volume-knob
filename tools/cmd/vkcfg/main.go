@@ -287,9 +287,6 @@ func parseKeyCombo(s string) (keyDef, uint8, error) {
 	if err != nil {
 		return keyDef{}, 0, err
 	}
-	if k.keyType == keyTypeConsumer {
-		return keyDef{}, 0, fmt.Errorf("modifiers cannot be used with consumer keys; use a keyboard key instead")
-	}
 
 	return k, mod, nil
 }
@@ -472,7 +469,7 @@ func cmdListKeys() {
 		modNames = append(modNames, name)
 	}
 	sort.Strings(modNames)
-	fmt.Println("\nModifiers (keyboard keys only):")
+	fmt.Println("\nModifiers:")
 	fmt.Println("  Use modifier+key syntax, e.g. shift+page_up, ctrl+alt+a")
 	for _, name := range modNames {
 		fmt.Printf("  %s\n", name)
