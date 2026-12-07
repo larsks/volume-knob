@@ -1,5 +1,6 @@
 #include "bsp/board_api.h"
 #include "hardware/gpio.h"
+#include "hardware/watchdog.h"
 #include "pico/bootrom.h"
 #include "tusb.h"
 
@@ -128,9 +129,14 @@ int main(void) {
   config_load(&config);
   encoder_init();
 
+  // Forces a reboot if the main loop ever stalls (e.g. an unforeseen
+  // lockup elsewhere), rather than requiring a power cycle to recover.
+  watchdog_enable(WATCHDOG_TIMEOUT_MS, false);
+
   while (1) {
     tud_task();
     encoder_task();
+    watchdog_update();
   }
 }
 

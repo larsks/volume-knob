@@ -55,10 +55,16 @@ void config_load(config_t *cfg) {
 // This guarantees the CPU can keep fetching instructions while flash is being
 // erased and programmed.
 static void __no_inline_not_in_flash_func(do_flash_write)(const config_t *cfg) {
+  // flash_range_program() requires a page-aligned (256-byte) length; passing
+  // sizeof(config_t) violated that unnoticed, since PARAM_ASSERTIONS_ENABLE_ALL
+  // is off in this Release build, so the out-of-spec length reached the boot
+  // ROM's program routine silently instead of asserting.
+  uint8_t page[FLASH_PAGE_SIZE] = {0};
+  memcpy(page, cfg, sizeof(config_t));
+
   uint32_t ints = save_and_disable_interrupts();
   flash_range_erase(CONFIG_FLASH_OFFSET, FLASH_SECTOR_SIZE);
-  flash_range_program(CONFIG_FLASH_OFFSET, (const uint8_t *)cfg,
-                      sizeof(config_t));
+  flash_range_program(CONFIG_FLASH_OFFSET, page, sizeof(page));
   restore_interrupts(ints);
 }
 

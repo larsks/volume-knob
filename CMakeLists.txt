@@ -26,6 +26,7 @@ target_link_libraries(volume_knob
     hardware_gpio
     hardware_flash
     hardware_sync
+    hardware_watchdog
     tinyusb_device
     tinyusb_board
 )

@@ -16,4 +16,8 @@
 // Default number of transitions before sending a key event
 #define DEFAULT_ENCODER_DIVIDER 256
 
+// Watchdog timeout, in milliseconds: how long the main loop can go without
+// calling watchdog_update() before the device force-reboots.
+#define WATCHDOG_TIMEOUT_MS 2000
+
 #endif
